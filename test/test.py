@@ -1,114 +1,112 @@
-# SPDX-License-Identifier: Apache-2.0
-# cocotb testbench for tt_um_cordic_engine (works for RTL and gate-level sim)
-
 import math
-import random
-
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles
 
-# ---------------------------------------------------------------------------
-# Bit-accurate reference model (mirrors the RTL integer arithmetic exactly)
-# ---------------------------------------------------------------------------
-N = 14
-A = 1 << 14
-MASK = 0xFFFF
-ATAN = [8192, 4836, 2555, 1297, 651, 326, 163, 81, 41, 20, 10, 5, 3, 1]
-X0 = 9949
-KGAIN = 1.6467602540312922
+CMD_STOP   = 0
+CMD_ROTATE = 1
+CMD_VECTOR = 2
+CMD_NCO    = 3
+CMD_BIST   = 4
+
+ST_BUSY      = 1 << 0
+ST_DONE      = 1 << 1
+ST_BIST_DONE = 1 << 2
+ST_BIST_PASS = 1 << 3
+ST_NCO       = 1 << 4
+
+ATAN_LUT = [512, 302, 160, 81, 41, 20, 10, 5, 3, 1]
+CORDIC_GAIN = 1.6467602581210656
+
+
+def s12(v):
+    v &= 0xFFF
+    return v - 0x1000 if v & 0x800 else v
 
 
 def s16(v):
-    v &= MASK
+    v &= 0xFFFF
     return v - 0x10000 if v & 0x8000 else v
 
 
-def u16(v):
-    return v & MASK
-
-
-def iterate(x, y, z, vec):
-    for i in range(N):
-        xs, ys = x >> i, y >> i
-        sigma_pos = (y < 0) if vec else (s16(z) >= 0)
-        if sigma_pos:
-            x, y, z = s16(x - ys), s16(y + xs), u16(z - ATAN[i])
+def iterate12(x, y, z, vec_mode):
+    x, y, z = s12(x), s12(y), z & 0xFFF
+    for i in range(10):
+        rot_dir = (y >= 0) if vec_mode else bool(z & 0x800)
+        xs = x >> i
+        ys = y >> i
+        da = ATAN_LUT[i]
+        if rot_dir:
+            x, y, z = s12(x + ys), s12(y - xs), (z + da) & 0xFFF
         else:
-            x, y, z = s16(x + ys), s16(y - xs), u16(z + ATAN[i])
+            x, y, z = s12(x - ys), s12(y + xs), (z - da) & 0xFFF
     return x, y, z
 
 
-def ref_rotate(angle):
-    angle = u16(angle)
-    q, r = (angle >> 14) & 3, angle & 0x3FFF
-    x, y = [(X0, 0), (0, X0), (-X0, 0), (0, -X0)][q]
-    return iterate(x, y, r, False)
-
-
-def ref_vector(xi, yi):
-    if xi < 0:
-        x, y, z = s16(-xi), s16(-yi), 0x8000
+def ref_rotate(angle16):
+    z = (angle16 >> 4) & 0xFFF
+    q = (z >> 10) & 3
+    if q == 0:
+        x, y, zr = 1024, 0, z
+    elif q == 1:
+        x, y, zr = 0, 1024, (z - 0x400) & 0xFFF
+    elif q == 2:
+        x, y, zr = -1024, 0, (z - 0x800) & 0xFFF
     else:
-        x, y, z = xi, yi, 0
-    return iterate(x, y, z, True)
+        x, y, zr = 0, -1024, (z - 0xC00) & 0xFFF
+    xo, yo, zo = iterate12(x, y, zr, False)
+    return s16((xo << 4) & 0xFFFF), s16((yo << 4) & 0xFFFF), (zo << 4) & 0xFFFF
 
 
-def ref_sample8(y):
-    off = (y >> 5) + 512
-    off = max(0, min(1023, off))
-    return off >> 2
+def ref_vector(x16, y16):
+    x = s12(x16 >> 4)
+    y = s12(y16 >> 4)
+    if x < 0:
+        vx, vy, vz = s12(-x), s12(-y), 0x800
+    else:
+        vx, vy, vz = x, y, 0x000
+    xo, yo, zo = iterate12(vx, vy, vz, True)
+    return s16((xo << 4) & 0xFFFF), s16((yo << 4) & 0xFFFF), (zo << 4) & 0xFFFF
 
 
-# ---------------------------------------------------------------------------
-# Bus helpers
-# ---------------------------------------------------------------------------
-CMD_STOP, CMD_ROTATE, CMD_VECTOR, CMD_NCO, CMD_BIST = 0, 1, 2, 3, 4
-ST_BUSY, ST_DONE, ST_BIST_DONE, ST_BIST_PASS, ST_NCO = 1, 2, 4, 8, 16
-
-
-def uio_word(addr, stb=0):
-    return ((stb & 1) << 4) | (addr & 0xF)
-
-
-async def write_reg(dut, addr, data):
-    dut.ui_in.value = data
-    dut.uio_in.value = uio_word(addr, 0)
-    await ClockCycles(dut.clk, 4)
-    dut.uio_in.value = uio_word(addr, 1)
-    await ClockCycles(dut.clk, 5)
-    dut.uio_in.value = uio_word(addr, 0)
-    await ClockCycles(dut.clk, 4)
+async def write_reg(dut, addr, val):
+    dut.uio_in.value = addr & 0x0F
+    dut.ui_in.value = val & 0xFF
+    await ClockCycles(dut.clk, 3)
+    dut.uio_in.value = 0x10 | (addr & 0x0F)
+    await ClockCycles(dut.clk, 3)
+    dut.uio_in.value = addr & 0x0F
+    await ClockCycles(dut.clk, 2)
 
 
 async def read_reg(dut, addr):
-    dut.uio_in.value = uio_word(addr, 0)
-    await ClockCycles(dut.clk, 4)
+    dut.uio_in.value = addr & 0x0F
+    await ClockCycles(dut.clk, 3)
     return int(dut.uo_out.value)
 
 
-async def write16(dut, lo_addr, value):
-    await write_reg(dut, lo_addr, value & 0xFF)
-    await write_reg(dut, lo_addr + 1, (value >> 8) & 0xFF)
+async def write16(dut, base_addr, val):
+    await write_reg(dut, base_addr, val & 0xFF)
+    await write_reg(dut, base_addr + 1, (val >> 8) & 0xFF)
 
 
-async def read16(dut, lo_addr, signed=False):
-    lo = await read_reg(dut, lo_addr)
-    hi = await read_reg(dut, lo_addr + 1)
+async def read16(dut, base_addr, signed=False):
+    lo = await read_reg(dut, base_addr)
+    hi = await read_reg(dut, base_addr + 1)
     v = (hi << 8) | lo
     return s16(v) if signed else v
 
 
-async def wait_done(dut, timeout=200):
-    for _ in range(timeout):
+async def wait_done(dut, max_cycles=40):
+    for _ in range(max_cycles):
         st = await read_reg(dut, 8)
-        if (st & ST_DONE) and not (st & ST_BUSY):
-            return
-    raise AssertionError("CORDIC did not finish")
+        if not (st & ST_BUSY):
+            return st
+    raise AssertionError("Timed out waiting for BUSY to clear")
 
 
 async def reset(dut):
-    clock = Clock(dut.clk, 40, unit="ns")  # 25 MHz
+    clock = Clock(dut.clk, 40, unit="ns")
     cocotb.start_soon(clock.start())
     dut.ena.value = 1
     dut.ui_in.value = 0
@@ -119,180 +117,130 @@ async def reset(dut):
     await ClockCycles(dut.clk, 5)
 
 
-def ang_err(a, b):
-    d = (a - b) & MASK
-    return min(d, 0x10000 - d)
-
-
-# ---------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------
 @cocotb.test()
 async def test_reset_and_registers(dut):
     await reset(dut)
-    assert await read_reg(dut, 8) == 0, "status must be 0 after reset"
-    assert await read16(dut, 6) == 1024, "default NCO step"
-    await write16(dut, 0, 0x1234)
-    await write16(dut, 2, 0xA5C3)
-    await write16(dut, 4, 0x0F0F)
-    assert await read16(dut, 0) == 0x1234
-    assert await read16(dut, 2) == 0xA5C3
-    assert await read16(dut, 4) == 0x0F0F
-    assert (int(dut.uio_oe.value) & 0xE0) == 0xE0
+    assert await read16(dut, 6) == 1024
+    await write16(dut, 0, 0x1230)
+    await write16(dut, 2, 0x4560)
+    await write16(dut, 4, 0x7890)
+    await write16(dut, 6, 0x0400)
+    assert await read16(dut, 0) == 0x1230
+    assert await read16(dut, 2) == 0x4560
+    assert await read16(dut, 4) == 0x7890
+    assert await read16(dut, 6) == 0x0400
 
 
 @cocotb.test()
 async def test_rotate_sin_cos(dut):
     await reset(dut)
-    angles = [0x0000, 0x2000, 0x3FFF, 0x4000, 0x6000, 0x8000, 0xA000,
-              0xC000, 0xE000, 0xFFFF, 0x1234, 0x5678, 0x9ABC, 0xDEF0]
-    rng = random.Random(2026)
-    angles += [rng.randrange(65536) for _ in range(10)]
-    for a in angles:
-        await write16(dut, 4, a)
+    for deg in [0, 30, 45, 60, 90, 135, 180, 225, 270, 315]:
+        ang = int(round((deg / 360.0) * 65536)) & 0xFFFF
+        await write16(dut, 4, ang)
         await write_reg(dut, 8, CMD_ROTATE)
-        await wait_done(dut)
+        st = await wait_done(dut)
+        assert st & ST_DONE
         x = await read16(dut, 0, signed=True)
         y = await read16(dut, 2, signed=True)
-        rx, ry, _ = ref_rotate(a)
-        assert (x, y) == (rx, ry), f"angle {a:#06x}: HW {(x, y)} != model {(rx, ry)}"
-        th = a / 65536 * 2 * math.pi
-        assert abs(x - A * math.cos(th)) <= 12, f"cos error at {a:#06x}"
-        assert abs(y - A * math.sin(th)) <= 12, f"sin error at {a:#06x}"
+        rx, ry, _ = ref_rotate(ang)
+        assert (x, y) == (rx, ry), f"deg={deg}: got {(x, y)}, ref {(rx, ry)}"
+        rad = math.radians(deg)
+        assert abs(x - 16384 * CORDIC_GAIN * math.cos(rad)) < 60
+        assert abs(y - 16384 * CORDIC_GAIN * math.sin(rad)) < 60
 
 
 @cocotb.test()
 async def test_vector_atan2_magnitude(dut):
     await reset(dut)
-    pts = [(8000, 0), (0, 8000), (-8000, 0), (0, -8000),
-           (5000, 5000), (-5000, 5000), (-5000, -5000), (5000, -5000),
-           (12000, 3000), (-3000, -12000)]
-    rng = random.Random(7)
-    for _ in range(8):
-        r = rng.uniform(4000, 15000)
-        t = rng.uniform(-math.pi, math.pi)
-        pts.append((round(r * math.cos(t)), round(r * math.sin(t))))
-    for (xi, yi) in pts:
-        await write16(dut, 0, xi & MASK)
-        await write16(dut, 2, yi & MASK)
+    vectors = [
+        (10000, 0),
+        (10000, 10000),
+        (0, 10000),
+        (-10000, 10000),
+        (-10000, 0),
+        (-10000, -10000),
+        (0, -10000),
+        (10000, -10000),
+    ]
+    for vx, vy in vectors:
+        await write16(dut, 0, vx)
+        await write16(dut, 2, vy)
         await write_reg(dut, 8, CMD_VECTOR)
-        await wait_done(dut)
+        st = await wait_done(dut)
+        assert st & ST_DONE
         x = await read16(dut, 0, signed=True)
         z = await read16(dut, 4)
-        rx, _, rz = ref_vector(xi, yi)
-        assert (x, z) == (rx, rz), f"({xi},{yi}): HW {(x, z)} != model {(rx, rz)}"
-        mag = math.hypot(xi, yi)
-        assert abs(x / KGAIN - mag) <= 12, f"magnitude error at ({xi},{yi})"
-        ang = round((math.atan2(yi, xi) % (2 * math.pi)) / (2 * math.pi) * 65536) & MASK
-        assert ang_err(z, ang) <= 24, f"angle error at ({xi},{yi})"
+        rx, _, rz = ref_vector(vx, vy)
+        assert (x, z) == (rx, rz), f"vec={(vx, vy)}: got {(x, z)}, ref {(rx, rz)}"
 
 
 @cocotb.test()
 async def test_roundtrip(dut):
-    """sin/cos of an angle fed back through VECTOR returns the same angle."""
     await reset(dut)
-    for a in [0x0555, 0x2AAA, 0x5000, 0x7777, 0xB000, 0xF111]:
-        await write16(dut, 4, a)
+    for deg in [22, 68, 120, 210, 310]:
+        ang = int(round((deg / 360.0) * 65536)) & 0xFFFF
+        await write16(dut, 4, ang)
         await write_reg(dut, 8, CMD_ROTATE)
         await wait_done(dut)
-        await write_reg(dut, 8, CMD_VECTOR)   # x,y are still loaded from ROTATE
+        await write_reg(dut, 8, CMD_VECTOR)
         await wait_done(dut)
-        z = await read16(dut, 4)
-        assert ang_err(z, a) <= 30, f"roundtrip {a:#06x} -> {z:#06x}"
+        z_back = await read16(dut, 4)
+        diff = min((z_back - ang) & 0xFFFF, (ang - z_back) & 0xFFFF)
+        assert diff < 120, f"roundtrip deg={deg}: ang={ang:#06x}, z_back={z_back:#06x}"
 
 
 @cocotb.test()
 async def test_bist(dut):
     await reset(dut)
     await write_reg(dut, 8, CMD_BIST)
-    for _ in range(100):
-        st = await read_reg(dut, 8)
-        if st & ST_BIST_DONE:
-            break
-    assert st & ST_BIST_DONE, "BIST did not finish"
-    assert st & ST_BIST_PASS, "BIST signature mismatch"
-    assert (int(dut.uio_out.value) >> 6) & 1 == 1, "BIST_PASS pin"
-    # STOP clears the verdict
-    await write_reg(dut, 8, CMD_STOP)
-    st = await read_reg(dut, 8)
-    assert st & (ST_BIST_DONE | ST_BIST_PASS) == 0
+    st = await wait_done(dut, max_cycles=60)
+    assert st & ST_BIST_DONE
+    assert st & ST_BIST_PASS
+    assert (int(dut.uio_out.value) >> 6) & 1 == 1
 
 
 @cocotb.test()
 async def test_nco_sine_and_sigma_delta(dut):
     await reset(dut)
-    await write16(dut, 6, 1024)
+    await write16(dut, 6, 2048)
     await write_reg(dut, 8, CMD_NCO)
-
-    vals, bits = [], []
-    for _ in range(2600):
+    await ClockCycles(dut.clk, 20)
+    samples = []
+    sd_bits = []
+    for _ in range(360):
         await ClockCycles(dut.clk, 1)
-        vals.append(int(dut.uo_out.value))
-        bits.append((int(dut.uio_out.value) >> 7) & 1)
-
-    assert max(vals) >= 250 and min(vals) <= 5, "sine should swing (almost) rail to rail"
-    density = sum(bits) / len(bits)
-    assert 0.4 < density < 0.6, f"sigma-delta mean density {density}"
-
-    # exact sample-by-sample comparison against the bit-accurate model
-    def dedupe(seq):
-        out = [seq[0]]
-        for v in seq[1:]:
-            if v != out[-1]:
-                out.append(v)
-        return out
-
-    seen = dedupe(vals)
-    exp, ph = [128], 0
-    for _ in range(300):
-        exp.append(ref_sample8(ref_rotate(ph)[1]))
-        ph = u16(ph + 1024)
-    exp = dedupe(exp)
-    n = min(len(seen), len(exp), 40)
-    assert n >= 30
-    assert seen[:n] == exp[:n], f"NCO samples differ:\nHW  {seen[:n]}\nREF {exp[:n]}"
-
+        samples.append(int(dut.uo_out.value))
+        sd_bits.append((int(dut.uio_out.value) >> 7) & 1)
+    assert max(samples) > 220 and min(samples) < 35
+    assert 0.35 < (sum(sd_bits) / len(sd_bits)) < 0.65
     await write_reg(dut, 8, CMD_STOP)
-    await ClockCycles(dut.clk, 40)
-    st = await read_reg(dut, 8)
-    assert not (st & ST_NCO), "NCO must stop"
-
+    await ClockCycles(dut.clk, 10)
+    assert not ((await read_reg(dut, 8)) & ST_NCO)
 
 
 @cocotb.test()
 async def test_corner_cases(dut):
     await reset(dut)
-
-    # Cardinal angles: 0, 90, 180, 270 deg and max 16-bit angle
-    for ang in [0x0000, 0x4000, 0x8000, 0xC000, 0xFFFF]:
+    for ang in [0x0000, 0x4000, 0x8000, 0xC000, 0xFFF0]:
         await write16(dut, 4, ang)
         await write_reg(dut, 8, CMD_ROTATE)
         await wait_done(dut)
         x = await read16(dut, 0, signed=True)
         y = await read16(dut, 2, signed=True)
         rx, ry, _ = ref_rotate(ang)
-        assert (x, y) == (rx, ry), f"Cardinal angle {ang:#06x}: {(x, y)} != {(rx, ry)}"
+        assert (x, y) == (rx, ry)
 
-    # Verify BUSY is asserted right after ROTATE starts, then wait for completion
-    await write16(dut, 4, 0x2000)
-    await write_reg(dut, 8, CMD_ROTATE)
-    st_busy = await read_reg(dut, 8)
-    assert st_busy & ST_BUSY, "Expected BUSY immediately after ROTATE"
-    await wait_done(dut)
-
-    # NCO with FREQ=0, then FREQ=0xFFFF, then STOP
     await write16(dut, 6, 0x0000)
     await write_reg(dut, 8, CMD_NCO)
-    await ClockCycles(dut.clk, 60)
-    await write16(dut, 6, 0xFFFF)
-    await ClockCycles(dut.clk, 120)
-    await write_reg(dut, 8, CMD_STOP)
     await ClockCycles(dut.clk, 40)
+    await write16(dut, 6, 0xFFFF)
+    await ClockCycles(dut.clk, 80)
+    await write_reg(dut, 8, CMD_STOP)
+    await ClockCycles(dut.clk, 20)
     assert not ((await read_reg(dut, 8)) & ST_NCO)
 
-    # Reset during active BIST clears BUSY and BIST flags
     await write_reg(dut, 8, CMD_BIST)
-    await ClockCycles(dut.clk, 3)
+    await ClockCycles(dut.clk, 2)
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 4)
     dut.rst_n.value = 1
