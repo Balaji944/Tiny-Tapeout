@@ -1,56 +1,54 @@
 # Tiny Tapeout project information
 project:
-  title:        ""      # Project title
-  author:       ""      # Your name
-  discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  ""      # One line description of what your project does
-  language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
-  clock_hz:     0       # Clock frequency in Hz (or 0 if not applicable)
+  title: "CORDIC DSP Engine + Sine NCO with Sigma-Delta DAC and BIST"
+  author: "Your 4-Member Team Names"
+  discord: ""
+  description: "16-bit CORDIC co-processor: sin/cos, atan2, vector magnitude, a sine-wave NCO with 1-bit sigma-delta output, and a bit-exact built-in self-test."
+  language: "Verilog"
+  clock_hz: 25000000
 
   # How many tiles your design occupies? A single tile is about 167x108 uM.
-  tiles: "1x1"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2 or 8x2
+  tiles: "1x1"
 
   # Your top module name must start with "tt_um_". Make it unique by including your github username:
-  top_module:  "tt_um_example"
+  top_module: "tt_um_cordic_engine"
 
   # List your project's source files here.
-  # Source files must be in ./src and you must list each source file separately, one per line.
-  # Don't forget to also update `PROJECT_SOURCES` in test/Makefile.
+  # Source files must be in ./src and you must list each source file separately, one per line:
   source_files:
     - "project.v"
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
-# This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
 pinout:
   # Inputs
-  ui[0]: ""
-  ui[1]: ""
-  ui[2]: ""
-  ui[3]: ""
-  ui[4]: ""
-  ui[5]: ""
-  ui[6]: ""
-  ui[7]: ""
+  ui[0]: "DATA[0]"
+  ui[1]: "DATA[1]"
+  ui[2]: "DATA[2]"
+  ui[3]: "DATA[3]"
+  ui[4]: "DATA[4]"
+  ui[5]: "DATA[5]"
+  ui[6]: "DATA[6]"
+  ui[7]: "DATA[7]"
 
   # Outputs
-  uo[0]: ""
-  uo[1]: ""
-  uo[2]: ""
-  uo[3]: ""
-  uo[4]: ""
-  uo[5]: ""
-  uo[6]: ""
-  uo[7]: ""
+  uo[0]: "OUT[0] (register byte / NCO sample LSB)"
+  uo[1]: "OUT[1]"
+  uo[2]: "OUT[2]"
+  uo[3]: "OUT[3]"
+  uo[4]: "OUT[4]"
+  uo[5]: "OUT[5]"
+  uo[6]: "OUT[6]"
+  uo[7]: "OUT[7] (register byte / NCO sample MSB)"
 
   # Bidirectional pins
-  uio[0]: ""
-  uio[1]: ""
-  uio[2]: ""
-  uio[3]: ""
-  uio[4]: ""
-  uio[5]: ""
-  uio[6]: ""
-  uio[7]: ""
+  uio[0]: "ADDR[0]"
+  uio[1]: "ADDR[1]"
+  uio[2]: "ADDR[2]"
+  uio[3]: "ADDR[3]"
+  uio[4]: "WR_STB"
+  uio[5]: "BUSY (output)"
+  uio[6]: "BIST_PASS (output)"
+  uio[7]: "SD_OUT (sigma-delta bitstream, output)"
 
 # Do not change!
 yaml_version: 6
