@@ -256,3 +256,45 @@ async def test_nco_sine_and_sigma_delta(dut):
     await ClockCycles(dut.clk, 40)
     st = await read_reg(dut, 8)
     assert not (st & ST_NCO), "NCO must stop"
+
+
+
+@cocotb.test()
+async def test_corner_cases(dut):
+    await reset(dut)
+
+    # Cardinal angles: 0, 90, 180, 270 deg and max 16-bit angle
+    for ang in [0x0000, 0x4000, 0x8000, 0xC000, 0xFFFF]:
+        await write16(dut, 4, ang)
+        await write_reg(dut, 8, CMD_ROTATE)
+        await wait_done(dut)
+        x = await read16(dut, 0, signed=True)
+        y = await read16(dut, 2, signed=True)
+        rx, ry, _ = ref_rotate(ang)
+        assert (x, y) == (rx, ry), f"Cardinal angle {ang:#06x}: {(x, y)} != {(rx, ry)}"
+
+    # Verify BUSY is asserted right after ROTATE starts, then wait for completion
+    await write16(dut, 4, 0x2000)
+    await write_reg(dut, 8, CMD_ROTATE)
+    st_busy = await read_reg(dut, 8)
+    assert st_busy & ST_BUSY, "Expected BUSY immediately after ROTATE"
+    await wait_done(dut)
+
+    # NCO with FREQ=0, then FREQ=0xFFFF, then STOP
+    await write16(dut, 6, 0x0000)
+    await write_reg(dut, 8, CMD_NCO)
+    await ClockCycles(dut.clk, 60)
+    await write16(dut, 6, 0xFFFF)
+    await ClockCycles(dut.clk, 120)
+    await write_reg(dut, 8, CMD_STOP)
+    await ClockCycles(dut.clk, 40)
+    assert not ((await read_reg(dut, 8)) & ST_NCO)
+
+    # Reset during active BIST clears BUSY and BIST flags
+    await write_reg(dut, 8, CMD_BIST)
+    await ClockCycles(dut.clk, 3)
+    dut.rst_n.value = 0
+    await ClockCycles(dut.clk, 4)
+    dut.rst_n.value = 1
+    await ClockCycles(dut.clk, 4)
+    assert await read_reg(dut, 8) == 0
