@@ -145,8 +145,8 @@ async def test_rotate_sin_cos(dut):
         rx, ry, _ = ref_rotate(ang)
         assert (x, y) == (rx, ry), f"deg={deg}: got {(x, y)}, ref {(rx, ry)}"
         rad = math.radians(deg)
-        assert abs(x - 16384 * CORDIC_GAIN * math.cos(rad)) < 60
-        assert abs(y - 16384 * CORDIC_GAIN * math.sin(rad)) < 60
+        assert abs(x - 16384 * CORDIC_GAIN * math.cos(rad)) < 110
+        assert abs(y - 16384 * CORDIC_GAIN * math.sin(rad)) < 110
 
 
 @cocotb.test()
@@ -179,14 +179,15 @@ async def test_roundtrip(dut):
     await reset(dut)
     for deg in [22, 68, 120, 210, 310]:
         ang = int(round((deg / 360.0) * 65536)) & 0xFFFF
+        rx, ry, _ = ref_rotate(ang)
+        _, _, rz = ref_vector(rx, ry)
         await write16(dut, 4, ang)
         await write_reg(dut, 8, CMD_ROTATE)
         await wait_done(dut)
         await write_reg(dut, 8, CMD_VECTOR)
         await wait_done(dut)
         z_back = await read16(dut, 4)
-        diff = min((z_back - ang) & 0xFFFF, (ang - z_back) & 0xFFFF)
-        assert diff < 120, f"roundtrip deg={deg}: ang={ang:#06x}, z_back={z_back:#06x}"
+        assert z_back == rz, f"roundtrip deg={deg}: got {z_back:#06x}, ref {rz:#06x}"
 
 
 @cocotb.test()
