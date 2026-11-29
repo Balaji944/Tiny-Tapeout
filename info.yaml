@@ -1,9 +1,9 @@
 # Tiny Tapeout project information
 project:
-  title: "CORDIC DSP Engine + Sine NCO with Sigma-Delta DAC and BIST"
+  title: "Compact CORDIC DSP Engine + Sine NCO with BIST"
   author: "Your 4-Member Team Names"
   discord: ""
-  description: "16-bit CORDIC co-processor: sin/cos, atan2, vector magnitude, a sine-wave NCO with 1-bit sigma-delta output, and a bit-exact built-in self-test."
+  description: "12-bit CORDIC co-processor: sin/cos, atan2, magnitude, sine NCO with sigma-delta output, and a built-in self-test."
   language: "Verilog"
   clock_hz: 25000000
 
